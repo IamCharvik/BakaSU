@@ -5,9 +5,6 @@
 #include <linux/limits.h>
 #include <linux/slab.h>
 #include <linux/version.h>
-#ifdef CONFIG_KSU_DEBUG
-#include <linux/moduleparam.h>
-#endif
 #include <crypto/hash.h>
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 11, 0)
 #include <crypto/sha2.h>
@@ -21,7 +18,6 @@
 #include "manager/apk_sign.h"
 #include "manager/manager_identity.h"
 #include "policy/app_profile.h"
-#include "feature/dynamic_manager.h"
 #include "klog.h" // IWYU pragma: keep
 #include "manager_sign.h"
 #include "compat/kernel_compat.h"
@@ -32,16 +28,9 @@ struct sdesc {
 };
 
 static apk_sign_key_t apk_sign_keys[] = {
-    { EXPECTED_SIZE_BAKASU, EXPECTED_HASH_BAKASU }, /* Baka-SU/BakaSU */
-#ifdef CONFIG_KSU_MULTI_MANAGER_SUPPORT
     { EXPECTED_SIZE_OFFICIAL, EXPECTED_HASH_OFFICIAL }, // tiann/KernelSU
-    { EXPECTED_SIZE_KOWX712, EXPECTED_HASH_KOWX712 }, // KOWX712/KernelSU
 #ifdef EXPECTED_SIZE
     { EXPECTED_SIZE, EXPECTED_HASH }, // Custom
-#endif
-#ifdef EXPECTED_PR_BUILD_SIZE
-    { EXPECTED_PR_BUILD_SIZE, EXPECTED_PR_BUILD_HASH }, // Custom 2 (For PR build)
-#endif
 #endif
 };
 
@@ -111,7 +100,7 @@ static bool read_length_prefixed_end(struct file *fp, loff_t *pos, loff_t contai
     return true;
 }
 
-static bool check_block(struct file *fp, loff_t *pos, loff_t block_end, u8 *matched_index)
+static bool check_block(struct file *fp, loff_t *pos, loff_t block_end)
 {
     u8 i;
     apk_sign_key_t sign_key;
@@ -156,29 +145,15 @@ static bool check_block(struct file *fp, loff_t *pos, loff_t block_end, u8 *matc
     bin2hex(hash_str, digest, SHA256_DIGEST_SIZE);
     pr_info("sha256: %s\n", hash_str);
 
-    // keep 255, 254, 253 here
-    // 255 reserved for dynamic manager
-    // 254 reserved for ksu debug
-    // 253 reserved for ksu toolkit
-    BUILD_BUG_ON(ARRAY_SIZE(apk_sign_keys) >= 253);
+    BUILD_BUG_ON(ARRAY_SIZE(apk_sign_keys) >= 255);
     for (i = 0; i < ARRAY_SIZE(apk_sign_keys); i++) {
         sign_key = apk_sign_keys[i];
         if (certificate_size == sign_key.size && strcmp(sign_key.sha256, hash_str) == 0) {
-            if (matched_index)
-                *matched_index = i;
             signature_valid = true;
             break;
         }
     }
 
-    if (!signature_valid && ksu_is_dynamic_manager_enabled()) {
-        sign_key = ksu_get_dynamic_manager_sign();
-        if (certificate_size == sign_key.size && strcmp(sign_key.sha256, hash_str) == 0) {
-            if (matched_index)
-                *matched_index = KSU_SIGNATURE_INDEX_DYNAMIC_MANAGER;
-            signature_valid = true;
-        }
-    }
     return signature_valid;
 }
 
@@ -232,7 +207,7 @@ static bool has_v1_signature_file(struct file *fp)
     return false;
 }
 
-static __always_inline bool check_v2_signature(char *path, u8 *signature_index)
+static __always_inline bool check_v2_signature(char *path)
 {
     unsigned char buffer[0x10] = { 0 };
     u32 cd_offset;
@@ -242,7 +217,6 @@ static __always_inline bool check_v2_signature(char *path, u8 *signature_index)
 
     bool v2_signing_valid = false;
     int v2_signing_blocks = 0;
-    u8 matched_index = -1;
     int i;
     struct file *fp = ksu_filp_open_nonotify(path, O_RDONLY | O_NOATIME);
     if (IS_ERR(fp)) {
@@ -320,7 +294,7 @@ static __always_inline bool check_v2_signature(char *path, u8 *signature_index)
 
         if (id == 0x7109871au) {
             v2_signing_blocks++;
-            v2_signing_valid = check_block(fp, &pos, pair_end, &matched_index);
+            v2_signing_valid = check_block(fp, &pos, pair_end);
         } else if (id != 0x42726577u) { // APK verity padding
             // https://cs.android.com/android/platform/superproject/+/android-latest-release:tools/apksig/src/main/java/com/android/apksig/internal/apk/ApkSigningBlockUtils.java;l=102;drc=ebe4dfd4fd6550c949a6c7c2427484bf5e96500b
 #ifdef CONFIG_KSU_DEBUG
@@ -352,36 +326,11 @@ invalid:
 clean:
     filp_close(fp, 0);
 
-    if (v2_signing_valid) {
-        if (signature_index) {
-            *signature_index = matched_index;
-        }
-
+    if (v2_signing_valid)
         return true;
-    }
+
     return false;
 }
-
-#ifdef CONFIG_KSU_DEBUG
-int ksu_debug_manager_appid = -1;
-
-static int set_expected_size(const char *val, const struct kernel_param *kp)
-{
-    int rv = param_set_uint(val, kp);
-    ksu_unregister_manager_by_signature_index(KSU_SIGNATURE_INDEX_KSU_DEBUG);
-    ksu_register_manager(ksu_debug_manager_appid, KSU_SIGNATURE_INDEX_KSU_DEBUG);
-    pr_info("ksu_manager_appid set to %d\n", ksu_debug_manager_appid);
-    return rv;
-}
-
-static struct kernel_param_ops expected_size_ops = {
-    .set = set_expected_size,
-    .get = param_get_uint,
-};
-
-module_param_cb(ksu_debug_manager_appid, &expected_size_ops, &ksu_debug_manager_appid, S_IRUSR | S_IWUSR);
-
-#endif
 
 int get_pkg_from_apk_path(char *pkg, const char *path)
 {
@@ -422,7 +371,7 @@ int get_pkg_from_apk_path(char *pkg, const char *path)
     return 0;
 }
 
-bool is_manager_apk(char *path, u8 *signature_index)
+bool is_manager_apk(char *path)
 {
 #ifdef KSU_MANAGER_PACKAGE
     char pkg[KSU_MAX_PACKAGE_NAME];
@@ -436,5 +385,5 @@ bool is_manager_apk(char *path, u8 *signature_index)
         return false;
     }
 #endif
-    return check_v2_signature(path, signature_index);
+    return check_v2_signature(path);
 }

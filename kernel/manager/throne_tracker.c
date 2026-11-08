@@ -18,7 +18,6 @@
 #include "manager/manager_identity.h"
 #include "manager/throne_tracker.h"
 #include "compat/kernel_compat.h"
-#include "feature/dynamic_manager.h"
 
 #define SYSTEM_PACKAGES_LIST_PATH "/data/system/packages.list"
 #define SYSTEM_PACKAGES_LIST_TMP_PATH "/data/system/packages.list.tmp"
@@ -29,7 +28,7 @@ struct uid_data {
     char package[KSU_MAX_PACKAGE_NAME];
 };
 
-static void crown_manager(const char *apk, struct list_head *uid_data, u8 signature_index)
+static void crown_manager(const char *apk, struct list_head *uid_data)
 {
     char pkg[KSU_MAX_PACKAGE_NAME];
     struct uid_data *np;
@@ -42,9 +41,9 @@ static void crown_manager(const char *apk, struct list_head *uid_data, u8 signat
 
     list_for_each_entry (np, uid_data, list) {
         if (strncmp(np->package, pkg, KSU_MAX_PACKAGE_NAME) == 0) {
-            pr_info("Crowning manager: %s uid=%d, signature_index=%d\n", pkg, np->uid, signature_index);
+            pr_info("Crowning manager: %s uid=%d\n", pkg, np->uid);
 
-            ksu_register_manager(np->uid, signature_index);
+            ksu_register_manager(np->uid);
             break;
         }
     }
@@ -182,7 +181,6 @@ void search_manager(const char *path, int depth, struct list_head *uid_data)
                 .depth = pos->depth,
             };
             struct file *file;
-            u8 signature_index = 0;
 
             // make sure to clean buffer on every iteration
             memset(candidate_path, 0, DATA_PATH_LEN);
@@ -221,13 +219,13 @@ void search_manager(const char *path, int depth, struct list_head *uid_data)
             if (!strstarts(candidate_path, "/data/ap"))
                 goto skip_iterate;
 
-            bool is_manager = is_manager_apk(candidate_path, &signature_index);
+            bool is_manager = is_manager_apk(candidate_path);
             pr_info("Found new base.apk at path: %s, is_manager: %d\n", candidate_path, is_manager);
 
             if (likely(!is_manager))
                 goto skip_iterate;
 
-            crown_manager(candidate_path, uid_data, signature_index);
+            crown_manager(candidate_path, uid_data);
 
         skip_iterate:
             list_del(&pos->list);

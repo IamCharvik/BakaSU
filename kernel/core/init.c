@@ -9,9 +9,6 @@
 #include <linux/version.h> /* LINUX_VERSION_CODE, KERNEL_VERSION macros */
 #include <linux/moduleparam.h>
 
-#ifdef CONFIG_KSU_SUSFS
-#include <linux/susfs.h>
-#endif
 #include <linux/sched.h>
 
 #include "policy/allowlist.h"
@@ -31,17 +28,12 @@
 #include "feature/shell_su_adb_only.h"
 #include "feature/sulog.h"
 #include "feature/adb_root.h"
-#include "feature/dynamic_manager.h"
 #include "feature/module_blacklist.h"
 #include "feature/sucompat.h"
 #include "feature/selinux_hide.h"
 #include "infra/symbol_resolver.h"
 #include "preinit/preinit.h"
 #include "uapi/supercall.h"
-
-#ifdef CONFIG_ARM64
-#include "compat/apatch_conflict.h"
-#endif
 
 // if we are in Tracepoint hook, and won't enable PATCH_SYSCALL_DISPATCHER, check x86-64 hooks
 #if defined(CONFIG_KSU_TRACEPOINT_HOOK) && defined(__x86_64__) && !defined(CONFIG_KSU_X86_PATCH_SYSCALL_DISPATCHER)
@@ -116,11 +108,6 @@ static inline void __init ksu_hook_init(void)
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 8, 0)
     ksu_lsm_hook_built_in_init();
 #endif
-#elif defined(CONFIG_KSU_SUSFS)
-#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 8, 0)
-    ksu_lsm_hook_built_in_init();
-#endif
-    susfs_init();
 #else
 #error "Unsupported hook type"
 #endif
@@ -240,9 +227,6 @@ int __init kernelsu_init(void)
         ksu_cred = NULL;
         return ret;
     }
-#ifdef CONFIG_ARM64
-    ksu_start_apatch_conflict_check();
-#endif
     ksu_selinux_init();
     ksu_feature_init();
     ksu_sulog_init();

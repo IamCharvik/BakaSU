@@ -15,10 +15,6 @@ bool ksu_preinit_handle_execve_tracepoint(const char __user **filename_user, con
                                           int orig_nr, struct pt_regs *regs, long *ret);
 #elif defined(CONFIG_KSU_MANUAL_HOOK)
 void ksu_preinit_handle_execve_manual(const char **filename, struct user_arg_ptr *argv);
-#elif defined(CONFIG_KSU_SUSFS)
-int ksu_setup_preinit_file(struct filename **filename_ptr, struct user_arg_ptr *argv_user);
-int ksu_preinit_handle_post_execveat(int *fd, struct filename **filename_ptr, void *argv_user, void *envp_user,
-                                     int *flags, int *retval, int *preinit_fd);
 #else
 #error Unsupported hook type
 #endif
@@ -48,16 +44,6 @@ static inline bool ksu_preinit_handle_execve_tracepoint(const char __user **file
 static inline void ksu_preinit_handle_execve_manual(const char **filename, struct user_arg_ptr *argv)
 {
     return false;
-}
-#elif defined(CONFIG_KSU_SUSFS)
-static inline int ksu_setup_preinit_file(struct filename **filename_ptr, struct user_arg_ptr *argv_user)
-{
-    return 0;
-}
-static inline int ksu_preinit_handle_post_execveat(int *fd, struct filename **filename_ptr, void *argv_user,
-                                                   void *envp_user, int *flags, int *retval, int *preinit_fd)
-{
-    return 0;
 }
 #else
 #error Unsupported hook type
