@@ -151,6 +151,16 @@ static inline void ksu_unlock_sepolicy_legacy(void)
 
 #endif // KSU_COMPAT_HAS_POLICY_MUTEX
 
+static bool restrict_shell_su_transition(struct policydb *db)
+{
+    /* Production policies may omit the AOSP debug su domain entirely. */
+    if (!ksu_exists(db, "shell") || !ksu_exists(db, "su"))
+        return true;
+
+    /* KernelSU grants root through its configured domain, independently of this exec transition. */
+    return ksu_deny(db, "shell", "su", "process", "transition");
+}
+
 void apply_kernelsu_rules()
 {
     struct policydb *db;
@@ -163,7 +173,20 @@ void apply_kernelsu_rules()
     struct selinux_policy *pol, *old_pol;
     mutex_lock(&selinux_state.policy_mutex);
     old_pol = rcu_dereference_protected(selinux_state.policy, lockdep_is_held(&selinux_state.policy_mutex));
-    backup_sepolicy = ksu_dup_sepolicy(old_pol);
+    pol = ksu_dup_sepolicy(old_pol);
+    if (IS_ERR(pol)) {
+        pr_err("failed to dup selinux_policy: %ld\n", PTR_ERR(pol));
+        goto out_unlock;
+    }
+    db = &pol->policydb;
+    if (!restrict_shell_su_transition(db)) {
+        pr_err("failed to restrict shell to AOSP su transition\n");
+        ksu_destroy_sepolicy(pol);
+        goto out_unlock;
+    }
+
+    /* Preserve the same restriction in the policy snapshot before adding KernelSU rules. */
+    backup_sepolicy = ksu_dup_sepolicy(pol);
     if (IS_ERR(backup_sepolicy)) {
         pr_err("failed to create backup sepolicy: %ld\n", PTR_ERR(backup_sepolicy));
         backup_sepolicy = NULL;
@@ -185,12 +208,6 @@ void apply_kernelsu_rules()
             }
         }
     }
-    pol = ksu_dup_sepolicy(old_pol);
-    if (IS_ERR(pol)) {
-        pr_err("failed to dup selinux_policy: %ld\n", PTR_ERR(pol));
-        goto out_unlock;
-    }
-    db = &pol->policydb;
 #else
     int len = 0;
 
@@ -199,15 +216,28 @@ void apply_kernelsu_rules()
     struct policydb *oldpolicydb, *newpolicydb, *tmpdb;
 
     oldpolicydb = kcalloc(2, sizeof(*oldpolicydb), GFP_KERNEL);
+    if (!oldpolicydb)
+        return;
     newpolicydb = oldpolicydb + 1;
     db = newpolicydb;
-
-    backup_policydb = kzalloc(sizeof(*backup_policydb), GFP_KERNEL);
 
     ksu_lock_sel_mutex_legacy();
 
 retry:
-    len = ksu_dup_policydb(policydb_ptr, backup_policydb);
+    len = ksu_dup_policydb(policydb_ptr, db);
+    pr_info("len of ksu_dup_policydb output: %d", len);
+    if (len < 0) {
+        pr_err("failed to dup policydb\n");
+        goto out_free;
+    }
+    if (!restrict_shell_su_transition(db)) {
+        pr_err("failed to restrict shell to AOSP su transition\n");
+        ksu_destroy_policydb(newpolicydb);
+        goto out_free;
+    }
+
+    backup_policydb = kzalloc(sizeof(*backup_policydb), GFP_KERNEL);
+    len = backup_policydb ? ksu_dup_policydb(db, backup_policydb) : -ENOMEM;
     pr_info("len of ksu_dup_policydb (backup_db) output: %d", len);
     if (len < 0) {
         pr_err("failed to dup policydb");
@@ -235,14 +265,6 @@ retry:
                 pr_info("backup sepolicy success!\n");
             }
         }
-    }
-
-    len = ksu_dup_policydb(policydb_ptr, db);
-    pr_info("len of ksu_dup_policydb output: %d", len);
-
-    if (len < 0) {
-        pr_err("failed to dup policydb\n");
-        goto out_free;
     }
 #endif
 
@@ -357,20 +379,14 @@ out_unlock:
     if (selinux_state.ss->latest_granting + 1 != seqno) {
         // sepolicy edit by other, retry!
         // mostly NEVER happen, because apply_kernelsu_rules is trigger by execve init second_stage
-        ksu_unlock_sepolicy_legacy();
-        ksu_destroy_policydb(newpolicydb);
-        memset(newpolicydb, 0, sizeof(*newpolicydb));
-        goto retry;
+        goto retry_policy;
     }
     selinux_state.ss->latest_granting = seqno;
 #else
     if ((*latest_granting_ptr) + 1 != seqno) {
         // sepolicy edit by other, retry!
         // mostly NEVER happen, because apply_kernelsu_rules is trigger by execve init second_stage
-        ksu_unlock_sepolicy_legacy();
-        ksu_destroy_policydb(newpolicydb);
-        memset(newpolicydb, 0, sizeof(*newpolicydb));
-        goto retry;
+        goto retry_policy;
     }
     (*latest_granting_ptr) = seqno;
 #endif
@@ -381,6 +397,23 @@ out_unlock:
 
     /* Free the old policydb. */
     ksu_destroy_policydb(oldpolicydb);
+    goto out_free;
+
+retry_policy:
+    ksu_unlock_sepolicy_legacy();
+    ksu_destroy_policydb(newpolicydb);
+    memset(newpolicydb, 0, sizeof(*newpolicydb));
+    if (backup_sidtab) {
+        sidtab_destroy(backup_sidtab);
+        kfree(backup_sidtab);
+        backup_sidtab = NULL;
+    }
+    if (backup_policydb) {
+        ksu_destroy_policydb(backup_policydb);
+        kfree(backup_policydb);
+        backup_policydb = NULL;
+    }
+    goto retry;
 
 out_free:
     /* Free buffer */
