@@ -128,7 +128,7 @@
 #define PT_REGS_SET_SYSCALL_PARM1(x, v)                                                                                \
     do {                                                                                                               \
         __PT_REGS_CAST(x)->regs[0] = (v);                                                                              \
-        __PT_REGS_CAST(x)->orig_x0 = (v);                                                                              \
+        __PT_REGS_CAST(x)->orig_x0 = __PT_REGS_CAST(x)->regs[0];                                                       \
     } while (0)
 #else
 #define PT_REGS_SET_SYSCALL_PARM1(x, v) (PT_REGS_NATIVE_SYSCALL_PARM1(x) = (v))
